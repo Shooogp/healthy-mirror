@@ -30,6 +30,12 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .btn:active,.btn.on{background:var(--acc);color:#111}
 label.ck{display:flex;align-items:center;gap:8px;cursor:pointer}
 small{opacity:.7;font-size:13px}
+#fs{position:absolute;top:10px;inset-inline-start:10px;width:48px;height:48px;border-radius:50%;border:0;background:#000a;color:#fff;font-size:24px;cursor:pointer;z-index:2}
+.fsbar{display:none;position:absolute;bottom:14px;left:50%;transform:translateX(-50%);gap:10px;padding:10px 14px;background:#000a;border-radius:40px;max-width:94%;overflow-x:auto;z-index:2}
+.fsbar button{flex:none;width:44px;height:44px;border-radius:50%;border:3px solid transparent;cursor:pointer}
+.fsbar button.on{border-color:#fff}
+.stage.full{position:fixed;inset:0;border-radius:0;aspect-ratio:auto;z-index:10;width:100vw;height:100dvh}
+.stage.full .fsbar{display:flex}
 </style>
 </head>
 <body>
@@ -42,6 +48,8 @@ small{opacity:.7;font-size:13px}
     <canvas id="out" width="640" height="480"></canvas>
     <video id="cam" playsinline muted></video>
     <button id="start">شغّل الكاميرا</button>
+    <button id="fs" aria-label="ملء الشاشة">⛶</button>
+    <div class="fsbar" id="fsbar"></div>
   </div>
   <div class="panel">
     <div>
@@ -81,12 +89,26 @@ let color = [31,111,178], seg = null, showOrig = false, lastT = -1, w = 640, h =
 
 $("sw").innerHTML = colors.map((c,i)=>`<button style="background:${c}" data-c="${c}" aria-label="لون ${i+1}" class="${i?'':'on'}"></button>`).join("");
 const hex = c => [1,3,5].map(i=>parseInt(c.slice(i,i+2),16));
-$("sw").onclick = e => {
-  const b = e.target.closest("button"); if(!b) return;
-  document.querySelectorAll(".sw button").forEach(x=>x.classList.toggle("on",x===b));
-  color = hex(b.dataset.c); $("pick").value = b.dataset.c;
+$("fsbar").innerHTML = $("sw").innerHTML;
+const pickColor = c => {
+  document.querySelectorAll(".sw button,.fsbar button").forEach(x=>x.classList.toggle("on",x.dataset.c===c));
+  color = hex(c); $("pick").value = c;
 };
-$("pick").oninput = e => { color = hex(e.target.value); document.querySelectorAll(".sw button").forEach(x=>x.classList.remove("on")); };
+$("sw").onclick = $("fsbar").onclick = e => { const b = e.target.closest("button"); if(b) pickColor(b.dataset.c); };
+$("pick").oninput = e => { color = hex(e.target.value); document.querySelectorAll(".sw button,.fsbar button").forEach(x=>x.classList.remove("on")); };
+// full screen: real fullscreen where the browser allows it, otherwise fill the window
+const stage = document.querySelector(".stage");
+const setFull = on => { stage.classList.toggle("full",on); $("fs").textContent = on ? "✕" : "⛶"; };
+$("fs").onclick = async () => {
+  if (stage.classList.contains("full")) {
+    if (document.fullscreenElement) await document.exitFullscreen().catch(()=>{});
+    setFull(false);
+  } else {
+    setFull(true);
+    try { await stage.requestFullscreen({navigationUI:"hide"}); } catch {}
+  }
+};
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) setFull(false); });
 const cmp = $("cmp");
 for (const ev of ["pointerdown"]) cmp.addEventListener(ev,()=>{showOrig=true;cmp.classList.add("on")});
 for (const ev of ["pointerup","pointerleave","pointercancel"]) cmp.addEventListener(ev,()=>{showOrig=false;cmp.classList.remove("on")});
