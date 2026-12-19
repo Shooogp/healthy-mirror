@@ -62,7 +62,19 @@ small{opacity:.7;font-size:13px}
     </div>
     <div>
       <h2>قوة التلوين</h2>
-      <input type="range" id="str" min="0" max="100" value="85">
+      <input type="range" id="str" min="0" max="100" value="100">
+    </div>
+    <div>
+      <h2>طريقة الدمج</h2>
+      <div class="row">
+        <button class="btn on" id="mColor">Color (مثل فوتوشوب)</button>
+        <button class="btn" id="mMul">Multiply</button>
+      </div>
+    </div>
+    <div>
+      <h2>سطوع الثوب</h2>
+      <input type="range" id="lum" min="40" max="160" value="100">
+      <small>100 = نفس سطوع اللون المختار، مع بقاء كل التفاصيل</small>
     </div>
     <div>
       <h2>دقّة الحواف</h2>
@@ -158,7 +170,10 @@ function loop(){
 const GW = 96, GH = 72;
 let grid = new Float32Array(GW*GH), keep = new Uint8Array(GW*GH);
 const lab = new Int32Array(GW*GH), stack = new Int32Array(GW*GH);
-let mem = null;
+let mem = null, robeLum = 0, mode = "color";
+const setMode = md => { mode = md; $("mColor").classList.toggle("on", md==="color"); $("mMul").classList.toggle("on", md!=="color"); };
+$("mColor").onclick = () => setMode("color");
+$("mMul").onclick = () => setMode("mul");
 
 function paint(res){
   const masks = res.confidenceMasks; if(!masks) return;
@@ -211,6 +226,9 @@ function paint(res){
   // 4) recolour
   const img = ctx.getImageData(0,0,w,h), d = img.data;
   const [cr,cg,cb] = color, sx = mw/w, sy = mh/h;
+  const lumC = (0.3*cr + 0.59*cg + 0.11*cb)/255;          // luminance of the chosen colour
+  const gain = robeLum > 0.02 ? (lumC / robeLum) * ($("lum").value/100) : 1;
+  let sumL = 0, cnt = 0;
   for (let y=0;y<h;y++){
     const row = ((y*sy)|0)*mw, grow = ((y*GH/h)|0)*GW;
     for (let x=0;x<w;x++){
@@ -219,13 +237,30 @@ function paint(res){
       if (m <= th) continue;
       m = Math.min(1,(m-th)/(1-th)) * s;
       const i = (y*w+x)*4, r=d[i], g=d[i+1], b=d[i+2];
-      // keep the folds and shading of the cloth, swap its colour
-      const L = Math.min(1.15,(0.299*r+0.587*g+0.114*b)/215);
-      d[i]   = r + (Math.min(255,cr*L) - r)*m;
-      d[i+1] = g + (Math.min(255,cg*L) - g)*m;
-      d[i+2] = b + (Math.min(255,cb*L) - b)*m;
+      const l = (0.3*r + 0.59*g + 0.11*b)/255;             // like converting the robe to grey
+      if (m > 0.6){ sumL += l; cnt++; }
+      let R, G, B;
+      if (mode === "color"){
+        // Photoshop "Color" blend: hue + saturation from the colour, luminance from the robe.
+        // The robe's grey is first scaled so its average brightness matches the colour's.
+        const L = Math.min(1, l * gain);
+        let nr = cr/255, ng = cg/255, nb = cb/255;
+        const dl = L - lumC; nr += dl; ng += dl; nb += dl;   // SetLum
+        const ll = 0.3*nr + 0.59*ng + 0.11*nb;
+        const mn = Math.min(nr,ng,nb), mx = Math.max(nr,ng,nb);   // ClipColor
+        if (mn < 0){ const k = ll/(ll-mn); nr = ll+(nr-ll)*k; ng = ll+(ng-ll)*k; nb = ll+(nb-ll)*k; }
+        if (mx > 1){ const k = (1-ll)/(mx-ll); nr = ll+(nr-ll)*k; ng = ll+(ng-ll)*k; nb = ll+(nb-ll)*k; }
+        R = nr*255; G = ng*255; B = nb*255;
+      } else {
+        const L = Math.min(1.15, l*255/215);
+        R = Math.min(255,cr*L); G = Math.min(255,cg*L); B = Math.min(255,cb*L);
+      }
+      d[i]   = r + (R - r)*m;
+      d[i+1] = g + (G - g)*m;
+      d[i+2] = b + (B - b)*m;
     }
   }
+  if (cnt > 500) robeLum = robeLum ? robeLum*0.85 + (sumL/cnt)*0.15 : sumL/cnt;
   ctx.putImageData(img,0,0);
   masks.forEach(k=>k.close());
 }
