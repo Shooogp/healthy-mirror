@@ -169,7 +169,7 @@ async function openCamera(){
   w = video.videoWidth || res[0]; h = video.videoHeight || res[1];
   out.width = w; out.height = h;
   small.width = 640; small.height = Math.round(640*h/w);
-  grid.fill(0); mem = null; lastT = -1; buildFabric();
+  grid.fill(0); mem = null; lastT = -1; body.ok = false;
   status.textContent = `جاهز — ${w}×${h}`;
 }
 
@@ -223,19 +223,18 @@ $("mMul").onclick = () => setMode("mul");
 $("mFab").onclick = () => setMode("fabric");
 
 // ---- fabric: a picture of cloth tiled over the robe, shaded by the robe's own folds ----
-let fabImg = null, fabData = null;
-const fabCanvas = document.createElement("canvas"), fctx = fabCanvas.getContext("2d", {willReadFrequently:true});
+let fabImg = null, fabData = null, tw = 0, tH = 0;
+// the cloth picture is kept as one tile; each frame it is laid on the robe in the body's own frame
 function buildFabric(){
   if (!fabImg) return;
-  fabCanvas.width = w; fabCanvas.height = h;
-  const sc = $("fabScale").value/100 * (h/480);
-  const tw = Math.max(8, fabImg.width*sc), th2 = Math.max(8, fabImg.height*sc);
-  const tile = document.createElement("canvas"); tile.width = tw; tile.height = th2;
-  tile.getContext("2d").drawImage(fabImg,0,0,tw,th2);
-  fctx.fillStyle = fctx.createPattern(tile,"repeat");
-  fctx.fillRect(0,0,w,h);
-  fabData = fctx.getImageData(0,0,w,h).data;
+  const k = Math.min(1, 512/Math.max(fabImg.width, fabImg.height));
+  tw = Math.max(8, Math.round(fabImg.width*k)); tH = Math.max(8, Math.round(fabImg.height*k));
+  const c = document.createElement("canvas"); c.width = tw; c.height = tH;
+  const g = c.getContext("2d"); g.drawImage(fabImg,0,0,tw,tH);
+  fabData = g.getImageData(0,0,tw,tH).data;
 }
+// body frame: centre, tilt and width of the robe, smoothed over time
+const body = {cx:0, cy:0, a:0, sw:0, ok:false};
 function useFabric(src){
   const im = new Image();
   im.onload = () => { fabImg = im; buildFabric(); setMode("fabric"); };
@@ -260,7 +259,7 @@ $("fabFile").onchange = e => {
   document.querySelectorAll(".fabs button").forEach(x=>x.classList.remove("on"));
   const r = new FileReader(); r.onload = () => useFabric(r.result); r.readAsDataURL(f);
 };
-$("fabScale").oninput = buildFabric;
+
 
 function paint(res){
   const masks = res.confidenceMasks; if(!masks) return;
@@ -310,15 +309,41 @@ function paint(res){
     for (let dy=-2;dy<=2;dy++) for (let dx=-2;dx<=2;dx++){ const X=x+dx,Y=y+dy; if(X>=0&&Y>=0&&X<GW&&Y<GH) keep[Y*GW+X]=1; }
   }
 
+  // 3b) where the robe is, how it leans and how wide it is (image moments of the robe region)
+  if (best){
+    let n0=0, sx1=0, sy1=0;
+    for (let j=0;j<GW*GH;j++) if (lab[j]===best){ const x=j%GW, y=(j/GW)|0; n0++; sx1+=x; sy1+=y; }
+    const mx = sx1/n0, my = sy1/n0; let m20=0, m02=0, m11=0;
+    for (let j=0;j<GW*GH;j++) if (lab[j]===best){ const x=(j%GW)-mx, y=((j/GW)|0)-my; m20+=x*x; m02+=y*y; m11+=x*y; }
+    const ax = w/GW, ay = h/GH;
+    m20*=ax*ax; m02*=ay*ay; m11*=ax*ay;
+    let ang = 0.5*Math.atan2(2*m11, m02-m20);            // 0 = standing straight
+    ang = Math.max(-0.6, Math.min(0.6, ang));
+    const cx = mx*ax, cy = my*ay;
+    // width across the body (minor axis), robust to arms
+    const c2 = Math.cos(ang), s2 = Math.sin(ang);
+    const varU = (m20*c2*c2 - 2*m11*c2*s2 + m02*s2*s2)/n0;
+    const sw = Math.sqrt(Math.max(1,varU));
+    if (!body.ok){ Object.assign(body,{cx,cy,a:ang,sw,ok:true}); }
+    else { const e=0.45; body.cx+=(cx-body.cx)*e; body.cy+=(cy-body.cy)*e; body.a+=(ang-body.a)*e; body.sw+=(sw-body.sw)*0.25; }
+  }
+
   // 4) recolour
   const img = ctx.getImageData(0,0,w,h), d = img.data;
   const [cr,cg,cb] = color, sx = mw/w, sy = mh/h;
   const lumC = (0.3*cr + 0.59*cg + 0.11*cb)/255;          // luminance of the chosen colour
   const gain = robeLum > 0.02 ? (lumC / robeLum) * ($("lum").value/100) : 1;
   let sumL = 0, cnt = 0;
+  // one tile spans a share of the body width set by the "pattern size" slider
+  const tilePx = Math.max(4, body.sw * 1.2 * ($("fabScale").value/60));
+  const ppt = tilePx / Math.max(tw,1);                       // screen pixels per tile pixel
+  const fc = Math.cos(body.a)/ppt, fs = Math.sin(body.a)/ppt;
   for (let y=0;y<h;y++){
     const row = ((y*sy)|0)*mw, grow = ((y*GH/h)|0)*GW;
-    for (let x=0;x<w;x++){
+    // texture coordinates in the body frame: they move, turn and scale with the person
+    const dyb = y - body.cy;
+    let u = (-body.cx)*fc - dyb*fs, v = (-body.cx)*fs + dyb*fc;
+    for (let x=0;x<w;x++, u+=fc, v+=fs){
       if (!keep[grow + ((x*GW/w)|0)]) continue;
       let m = cm[row + ((x*sx)|0)];
       if (m <= th) continue;
@@ -330,7 +355,9 @@ function paint(res){
       if (mode === "fabric" && fabData){
         // cloth picture × the robe's light and shadow (1 = the robe's average brightness)
         const k = (robeLum > 0.02 ? l/robeLum : 1) * ($("lum").value/100);
-        R = Math.min(255, fabData[i]*k); G = Math.min(255, fabData[i+1]*k); B = Math.min(255, fabData[i+2]*k);
+        let tx = u % tw; if (tx < 0) tx += tw; let ty = v % tH; if (ty < 0) ty += tH;
+        const ti = ((ty|0)*tw + (tx|0))*4;
+        R = Math.min(255, fabData[ti]*k); G = Math.min(255, fabData[ti+1]*k); B = Math.min(255, fabData[ti+2]*k);
       } else if (mode === "color"){
         // Photoshop "Color" blend: hue + saturation from the colour, luminance from the robe.
         // The robe's grey is first scaled so its average brightness matches the colour's.
