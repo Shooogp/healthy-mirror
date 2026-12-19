@@ -154,20 +154,59 @@ function loop(){
   requestAnimationFrame(loop);
 }
 
+// coarse grid used to keep only the robe region that belongs to the person
+const GW = 96, GH = 72;
+let grid = new Float32Array(GW*GH), keep = new Uint8Array(GW*GH);
+const lab = new Int32Array(GW*GH), stack = new Int32Array(GW*GH);
+
 function paint(res){
   const masks = res.confidenceMasks; if(!masks) return;
-  const clothes = masks[4].getAsFloat32Array();
-  const acc = $("cap").checked && masks[5] ? masks[5].getAsFloat32Array() : null;
   const mw = masks[4].width, mh = masks[4].height;
-  const img = ctx.getImageData(0,0,w,h), d = img.data;
+  const F = masks.map(k=>k.getAsFloat32Array());
+  const bg = F[0], clothes = F[4], acc = $("cap").checked && F[5] ? F[5] : null;
   const s = $("str").value/100, th = $("thr").value/100;
-  const [cr,cg,cb] = color;
-  const sx = mw/w, sy = mh/h;
+  const n = mw*mh;
+
+  // 1) per pixel: clothes counts only where it beats every other class and the person is there
+  const cm = new Float32Array(n);
+  for (let i=0;i<n;i++){
+    let c = clothes[i]; if (acc && acc[i] > c) c = acc[i];
+    let other = 0; for (let k=0;k<F.length;k++){ if (k===4 || (acc && k===5)) continue; if (F[k][i] > other) other = F[k][i]; }
+    cm[i] = c > other ? c * (1 - bg[i]) : 0;
+  }
+
+  // 2) coarse grid, smoothed over time to stop flicker
+  for (let gy=0;gy<GH;gy++) for (let gx=0;gx<GW;gx++){
+    const v = cm[((gy+.5)*mh/GH|0)*mw + ((gx+.5)*mw/GW|0)];
+    const j = gy*GW+gx; grid[j] = grid[j]*0.6 + v*0.4;
+  }
+  // 3) keep only the biggest connected piece (the robe), drop stray patches on walls/curtains
+  lab.fill(0); let best = 0, bestSize = 0, id = 0;
+  for (let j=0;j<GW*GH;j++){
+    if (lab[j] || grid[j] <= th) continue;
+    id++; let sp = 0, size = 0; stack[sp++] = j; lab[j] = id;
+    while (sp){
+      const q = stack[--sp]; size++;
+      const qx = q%GW, qy = (q/GW)|0;
+      const nb = [qx>0?q-1:-1, qx<GW-1?q+1:-1, qy>0?q-GW:-1, qy<GH-1?q+GW:-1];
+      for (const t of nb) if (t>=0 && !lab[t] && grid[t] > th){ lab[t] = id; stack[sp++] = t; }
+    }
+    if (size > bestSize){ bestSize = size; best = id; }
+  }
+  keep.fill(0);
+  if (best) for (let j=0;j<GW*GH;j++) if (lab[j]===best){
+    const x=j%GW, y=(j/GW)|0;
+    for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++){ const X=x+dx,Y=y+dy; if(X>=0&&Y>=0&&X<GW&&Y<GH) keep[Y*GW+X]=1; }
+  }
+
+  // 4) recolour
+  const img = ctx.getImageData(0,0,w,h), d = img.data;
+  const [cr,cg,cb] = color, sx = mw/w, sy = mh/h;
   for (let y=0;y<h;y++){
-    const row = ((y*sy)|0)*mw;
+    const row = ((y*sy)|0)*mw, grow = ((y*GH/h)|0)*GW;
     for (let x=0;x<w;x++){
-      const mi = row + ((x*sx)|0);
-      let m = clothes[mi]; if (acc && acc[mi] > m) m = acc[mi];
+      if (!keep[grow + ((x*GW/w)|0)]) continue;
+      let m = cm[row + ((x*sx)|0)];
       if (m <= th) continue;
       m = Math.min(1,(m-th)/(1-th)) * s;
       const i = (y*w+x)*4, r=d[i], g=d[i+1], b=d[i+2];
