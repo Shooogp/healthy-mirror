@@ -53,6 +53,15 @@ small{opacity:.7;font-size:13px}
   </div>
   <div class="panel">
     <div>
+      <h2>دقّة الكاميرا</h2>
+      <div class="row" id="res">
+        <button class="btn on" data-w="640" data-h="480">عادية</button>
+        <button class="btn" data-w="1280" data-h="720">HD</button>
+        <button class="btn" data-w="1920" data-h="1080">Full HD</button>
+      </div>
+      <small>الأعلى أوضح في التفاصيل والصور الملتقطة، وأبطأ قليلاً على الجوال</small>
+    </div>
+    <div>
       <h2>اختر اللون</h2>
       <div class="sw" id="sw"></div>
     </div>
@@ -137,16 +146,38 @@ async function loadModel(){
   catch { seg = await ImageSegmenter.createFromOptions(files, opts("CPU")); }
 }
 
+// the model only needs a small picture; full-resolution frames are only for display
+const small = document.createElement("canvas"), sctx = small.getContext("2d");
+let res = [640,480], stream = null, running = false;
+
+async function openCamera(){
+  if (stream) stream.getTracks().forEach(t=>t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:res[0]},height:{ideal:res[1]},facingMode:"user"},audio:false});
+  video.srcObject = stream; await video.play();
+  w = video.videoWidth || res[0]; h = video.videoHeight || res[1];
+  out.width = w; out.height = h;
+  small.width = 640; small.height = Math.round(640*h/w);
+  grid.fill(0); mem = null; lastT = -1;
+  status.textContent = `جاهز — ${w}×${h}`;
+}
+
+$("res").onclick = async e => {
+  const b = e.target.closest("button"); if (!b) return;
+  document.querySelectorAll("#res button").forEach(x=>x.classList.toggle("on",x===b));
+  res = [+b.dataset.w, +b.dataset.h];
+  if (!running) return;
+  try { status.textContent = "جارٍ تغيير الدقّة…"; await openCamera(); }
+  catch(err){ status.textContent = "تعذّر تغيير الدقّة: " + (err.message || err); }
+};
+
 $("start").onclick = async () => {
   $("start").remove();
   try {
     status.textContent = "جارٍ فتح الكاميرا…";
-    const stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480},facingMode:"user"},audio:false});
-    video.srcObject = stream; await video.play();
-    w = video.videoWidth || 640; h = video.videoHeight || 480;
-    out.width = w; out.height = h;
+    await openCamera();
     await loadModel();
-    status.textContent = "جاهز — قف بحيث تظهر الدشداشة كاملة";
+    running = true;
+    status.textContent = `جاهز — ${w}×${h} — قف بحيث تظهر الدشداشة كاملة`;
     requestAnimationFrame(loop);
   } catch(err) {
     status.textContent = "تعذّر التشغيل: " + (err.message || err);
@@ -161,7 +192,10 @@ function loop(){
     if ($("mir").checked){ ctx.translate(w,0); ctx.scale(-1,1); }
     ctx.drawImage(video,0,0,w,h);
     ctx.restore();
-    if (!showOrig) seg.segmentForVideo(out, t, paint);
+    if (!showOrig){
+      sctx.drawImage(out,0,0,small.width,small.height);
+      seg.segmentForVideo(small, t, paint);
+    }
   }
   requestAnimationFrame(loop);
 }
