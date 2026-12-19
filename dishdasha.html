@@ -91,6 +91,9 @@ small{opacity:.7;font-size:13px}
       <label class="btn up">اختر صورة قماش من جهازك<input type="file" id="fabFile" accept="image/*" hidden></label>
       <h2 style="margin-top:12px">حجم النقشة</h2>
       <input type="range" id="fabScale" min="10" max="200" value="60">
+      <h2 style="margin-top:12px">عمق الطيّات</h2>
+      <input type="range" id="fold" min="0" max="100" value="50">
+      <label class="ck" style="margin-top:8px"><input type="checkbox" id="wrap" checked> التفاف القماش حول الجسم (3D)</label>
     </div>
     <div>
       <h2>سطوع الثوب</h2>
@@ -338,8 +341,34 @@ function paint(res){
   const tilePx = Math.max(4, body.sw * 1.2 * ($("fabScale").value/60));
   const ppt = tilePx / Math.max(tw,1);                       // screen pixels per tile pixel
   const fc = Math.cos(body.a)/ppt, fs = Math.sin(body.a)/ppt;
+  // folds: a smoothed grey copy of the frame; its slopes show where the cloth bends
+  const fabricOn = mode === "fabric" && fabData;
+  const LW = (w>>2)||1, LH = (h>>2)||1;
+  let GX = null, GY = null;
+  const foldK = $("fold").value/100 * tw * 0.9, wrapOn = $("wrap").checked;
+  const half = Math.max(20, body.sw * 1.8);                 // half the robe's width, in screen px
+  if (fabricOn && foldK > 0){
+    const L0 = new Float32Array(LW*LH);
+    for (let y=0;y<LH;y++) for (let x=0;x<LW;x++){
+      let t = 0;
+      for (let yy=0;yy<4;yy++){ const o = ((y*4+yy)*w + x*4)*4; for (let xx=0;xx<4;xx++){ const q=o+xx*4; t += 0.3*d[q]+0.59*d[q+1]+0.11*d[q+2]; } }
+      L0[y*LW+x] = t/(16*255);
+    }
+    const L1 = new Float32Array(LW*LH);                     // blur so only broad folds count, not weave or noise
+    for (let y=0;y<LH;y++) for (let x=0;x<LW;x++){
+      let t=0, c=0;
+      for (let dy=-2;dy<=2;dy++){ const Y=y+dy; if(Y<0||Y>=LH) continue; for (let dx=-2;dx<=2;dx++){ const X=x+dx; if(X<0||X>=LW) continue; t+=L0[Y*LW+X]; c++; } }
+      L1[y*LW+x] = t/c;
+    }
+    GX = new Float32Array(LW*LH); GY = new Float32Array(LW*LH);
+    for (let y=1;y<LH-1;y++) for (let x=1;x<LW-1;x++){
+      const j=y*LW+x;
+      GX[j] = Math.max(-.25, Math.min(.25, L1[j+1]-L1[j-1]));
+      GY[j] = Math.max(-.25, Math.min(.25, L1[j+LW]-L1[j-LW]));
+    }
+  }
   for (let y=0;y<h;y++){
-    const row = ((y*sy)|0)*mw, grow = ((y*GH/h)|0)*GW;
+    const row = ((y*sy)|0)*mw, grow = ((y*GH/h)|0)*GW, lrow = Math.min(LH-1, y>>2)*LW;
     // texture coordinates in the body frame: they move, turn and scale with the person
     const dyb = y - body.cy;
     let u = (-body.cx)*fc - dyb*fs, v = (-body.cx)*fs + dyb*fc;
@@ -355,7 +384,18 @@ function paint(res){
       if (mode === "fabric" && fabData){
         // cloth picture × the robe's light and shadow (1 = the robe's average brightness)
         const k = (robeLum > 0.02 ? l/robeLum : 1) * ($("lum").value/100);
-        let tx = u % tw; if (tx < 0) tx += tw; let ty = v % tH; if (ty < 0) ty += tH;
+        let uu = u, vv = v;
+        if (wrapOn){
+          // wrap around a cylinder: pattern squeezes toward the robe's sides like real cloth on a body
+          const r = Math.max(-0.97, Math.min(0.97, (u*ppt)/half));
+          uu = half*Math.asin(r)/ppt;
+        }
+        if (GX){
+          // bend the pattern along the folds (cloth slopes shift the weave)
+          const gj = lrow + Math.min(LW-1, x>>2);
+          uu += GX[gj]*foldK*4; vv += GY[gj]*foldK*4;
+        }
+        let tx = uu % tw; if (tx < 0) tx += tw; let ty = vv % tH; if (ty < 0) ty += tH;
         const ti = ((ty|0)*tw + (tx|0))*4;
         R = Math.min(255, fabData[ti]*k); G = Math.min(255, fabData[ti+1]*k); B = Math.min(255, fabData[ti+2]*k);
       } else if (mode === "color"){
