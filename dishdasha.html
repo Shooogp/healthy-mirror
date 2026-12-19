@@ -30,6 +30,10 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .btn:active,.btn.on{background:var(--acc);color:#111}
 label.ck{display:flex;align-items:center;gap:8px;cursor:pointer}
 small{opacity:.7;font-size:13px}
+.fabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.fabs button{aspect-ratio:1;border-radius:10px;border:3px solid transparent;cursor:pointer;background-size:cover;min-height:44px}
+.fabs button.on{border-color:var(--acc)}
+.up{display:flex;align-items:center;justify-content:center;text-align:center}
 #fs{position:absolute;top:10px;inset-inline-start:10px;width:48px;height:48px;border-radius:50%;border:0;background:#000a;color:#fff;font-size:24px;cursor:pointer;z-index:2}
 .fsbar{display:none;position:absolute;bottom:14px;left:50%;transform:translateX(-50%);gap:10px;padding:10px 14px;background:#000a;border-radius:40px;max-width:94%;overflow-x:auto;z-index:2}
 .fsbar button{flex:none;width:44px;height:44px;border-radius:50%;border:3px solid transparent;cursor:pointer}
@@ -78,7 +82,15 @@ small{opacity:.7;font-size:13px}
       <div class="row">
         <button class="btn on" id="mColor">Color (مثل فوتوشوب)</button>
         <button class="btn" id="mMul">Multiply</button>
+        <button class="btn" id="mFab">قماش</button>
       </div>
+    </div>
+    <div>
+      <h2>صورة القماش</h2>
+      <div class="fabs" id="fabs"></div>
+      <label class="btn up">اختر صورة قماش من جهازك<input type="file" id="fabFile" accept="image/*" hidden></label>
+      <h2 style="margin-top:12px">حجم النقشة</h2>
+      <input type="range" id="fabScale" min="10" max="200" value="60">
     </div>
     <div>
       <h2>سطوع الثوب</h2>
@@ -157,7 +169,7 @@ async function openCamera(){
   w = video.videoWidth || res[0]; h = video.videoHeight || res[1];
   out.width = w; out.height = h;
   small.width = 640; small.height = Math.round(640*h/w);
-  grid.fill(0); mem = null; lastT = -1;
+  grid.fill(0); mem = null; lastT = -1; buildFabric();
   status.textContent = `جاهز — ${w}×${h}`;
 }
 
@@ -205,9 +217,50 @@ const GW = 96, GH = 72;
 let grid = new Float32Array(GW*GH), keep = new Uint8Array(GW*GH);
 const lab = new Int32Array(GW*GH), stack = new Int32Array(GW*GH);
 let mem = null, robeLum = 0, mode = "color";
-const setMode = md => { mode = md; $("mColor").classList.toggle("on", md==="color"); $("mMul").classList.toggle("on", md!=="color"); };
+const setMode = md => { mode = md; [["mColor","color"],["mMul","mul"],["mFab","fabric"]].forEach(([id,v])=>$(id).classList.toggle("on", md===v)); };
 $("mColor").onclick = () => setMode("color");
 $("mMul").onclick = () => setMode("mul");
+$("mFab").onclick = () => setMode("fabric");
+
+// ---- fabric: a picture of cloth tiled over the robe, shaded by the robe's own folds ----
+let fabImg = null, fabData = null;
+const fabCanvas = document.createElement("canvas"), fctx = fabCanvas.getContext("2d", {willReadFrequently:true});
+function buildFabric(){
+  if (!fabImg) return;
+  fabCanvas.width = w; fabCanvas.height = h;
+  const sc = $("fabScale").value/100 * (h/480);
+  const tw = Math.max(8, fabImg.width*sc), th2 = Math.max(8, fabImg.height*sc);
+  const tile = document.createElement("canvas"); tile.width = tw; tile.height = th2;
+  tile.getContext("2d").drawImage(fabImg,0,0,tw,th2);
+  fctx.fillStyle = fctx.createPattern(tile,"repeat");
+  fctx.fillRect(0,0,w,h);
+  fabData = fctx.getImageData(0,0,w,h).data;
+}
+function useFabric(src){
+  const im = new Image();
+  im.onload = () => { fabImg = im; buildFabric(); setMode("fabric"); };
+  im.src = src;
+}
+// sample fabrics drawn in code, so the page needs no image files
+function sample(draw){ const c=document.createElement("canvas"); c.width=c.height=160; draw(c.getContext("2d")); return c.toDataURL(); }
+const samples = [
+  sample(g=>{ g.fillStyle="#1d3b6e"; g.fillRect(0,0,160,160); g.strokeStyle="#c9a227"; g.lineWidth=3; for(let i=0;i<=160;i+=40){ g.beginPath(); g.moveTo(i,0); g.lineTo(i,160); g.stroke(); g.beginPath(); g.moveTo(0,i); g.lineTo(160,i); g.stroke(); } }),
+  sample(g=>{ for(let i=0;i<8;i++){ g.fillStyle = i%2 ? "#f2e6cf" : "#7a1f2b"; g.fillRect(i*20,0,20,160); } }),
+  sample(g=>{ g.fillStyle="#2e6b3a"; g.fillRect(0,0,160,160); g.fillStyle="#e8d9a8"; for(let y=10;y<160;y+=40) for(let x=10;x<160;x+=40){ g.save(); g.translate(x+10,y+10); g.rotate(Math.PI/4); g.fillRect(-7,-7,14,14); g.restore(); } }),
+  sample(g=>{ g.fillStyle="#5a3a22"; g.fillRect(0,0,160,160); for(let i=0;i<1400;i++){ g.fillStyle=`rgba(${200+Math.random()*55|0},${170+Math.random()*60|0},${120+Math.random()*60|0},.35)`; g.fillRect(Math.random()*160,Math.random()*160,2,1); } })
+];
+$("fabs").innerHTML = samples.map((u,i)=>`<button data-i="${i}" aria-label="قماش ${i+1}" style="background-image:url(${u})"></button>`).join("");
+$("fabs").onclick = e => {
+  const b = e.target.closest("button"); if(!b) return;
+  document.querySelectorAll(".fabs button").forEach(x=>x.classList.toggle("on",x===b));
+  useFabric(samples[+b.dataset.i]);
+};
+$("fabFile").onchange = e => {
+  const f = e.target.files[0]; if(!f) return;
+  document.querySelectorAll(".fabs button").forEach(x=>x.classList.remove("on"));
+  const r = new FileReader(); r.onload = () => useFabric(r.result); r.readAsDataURL(f);
+};
+$("fabScale").oninput = buildFabric;
 
 function paint(res){
   const masks = res.confidenceMasks; if(!masks) return;
@@ -274,7 +327,11 @@ function paint(res){
       const l = (0.3*r + 0.59*g + 0.11*b)/255;             // like converting the robe to grey
       if (m > 0.6){ sumL += l; cnt++; }
       let R, G, B;
-      if (mode === "color"){
+      if (mode === "fabric" && fabData){
+        // cloth picture × the robe's light and shadow (1 = the robe's average brightness)
+        const k = (robeLum > 0.02 ? l/robeLum : 1) * ($("lum").value/100);
+        R = Math.min(255, fabData[i]*k); G = Math.min(255, fabData[i+1]*k); B = Math.min(255, fabData[i+2]*k);
+      } else if (mode === "color"){
         // Photoshop "Color" blend: hue + saturation from the colour, luminance from the robe.
         // The robe's grey is first scaled so its average brightness matches the colour's.
         const L = Math.min(1, l * gain);
